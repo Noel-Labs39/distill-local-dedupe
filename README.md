@@ -35,16 +35,6 @@
 | Windows | `.msi` または `-setup.exe` | 「Windows によって PC が保護されました」と出たら「詳細情報」→「実行」 |
 | Linux | `.AppImage`（または `.deb`） | `chmod +x` してから実行 |
 
-## 開発
-
-```
-npm install
-npm run dev     # 開発用に起動
-npm run build   # 配布用に組み立て
-```
-
-Rust と、各 OS の [Tauri の準備](https://v2.tauri.app/start/prerequisites/) が必要です。`src-tauri/tauri.conf.json` の `version` を上げて main に入れると、GitHub Actions が 3 つの OS 向けを組み立てて、その版のリリース（例：`v0.1.0`）を作って添付します。
-
 ## ライセンス
 
 MIT

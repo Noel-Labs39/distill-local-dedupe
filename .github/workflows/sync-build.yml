@@ -1,0 +1,121 @@
+# 非公開の開発用の置き場（distill-local-dedupe-dev）から、公開してよいものを写し、新しい版ならアプリを組み立ててリリースに添付する
+#   ・ソースはこの置き場に置かない。組み立てのときだけ、読み取り専用の鍵（Secrets の DEV_REPO_TOKEN）で取ってくる
+#   ・写すもの：README.md・CHANGELOG.md・LICENSE・assets/。取ってきたコミットは .dev-commit に書く
+#   ・1 時間ごとに確かめる。すぐに反映したいときは Actions → Sync & Build → Run workflow
+name: Sync & Build
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-build
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.v.outputs.release }}
+      tag: ${{ steps.v.outputs.tag }}
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pub
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Noel-Labs39/distill-local-dedupe-dev
+          token: ${{ secrets.DEV_REPO_TOKEN }}
+          path: dev
+          persist-credentials: false
+
+      - name: Copy only the public files
+        run: |
+          set -e
+          for p in README.md CHANGELOG.md LICENSE assets; do
+            rm -rf "pub/$p"
+            if [ -e "dev/$p" ]; then cp -R "dev/$p" "pub/$p"; fi
+          done
+          git -C dev rev-parse HEAD > pub/.dev-commit
+          git -C pub status --short
+
+      - name: Commit if changed
+        working-directory: pub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "変わったものはありません"; exit 0; fi
+          # PR のマージなら「Merge pull request …」の行を飛ばし、PR の題名を使う
+          subject=$(git -C ../dev log -1 --format=%B | grep -v '^Merge pull request' | grep -v '^[[:space:]]*$' | head -n1)
+          git commit -q -m "${subject:-公開物の更新}" -m "開発の置き場から写しました"
+          git push origin HEAD:main
+
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: pub
+        run: |
+          v=$(node -p "require('../dev/src-tauri/tauri.conf.json').version")
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git -C ../dev rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "release=false" >> "$GITHUB_OUTPUT"; echo "v$v は作成済み"; else echo "release=true" >> "$GITHUB_OUTPUT"; echo "v$v を作ります"; fi
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-15
+            args: --target universal-apple-darwin
+          - platform: windows-latest
+            args: ''
+          - platform: ubuntu-22.04
+            args: ''
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Noel-Labs39/distill-local-dedupe-dev
+          token: ${{ secrets.DEV_REPO_TOKEN }}
+          ref: ${{ needs.sync.outputs.sha }}
+          persist-credentials: false
+
+      - name: Linux の部品
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - run: npm install
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ needs.sync.outputs.tag }}
+          releaseName: 'Distill Local Dedupe ${{ needs.sync.outputs.tag }}'
+          releaseBody: 'Mac は .dmg（または .app.tar.gz）、Windows は .msi / .exe、Linux は .AppImage / .deb を使ってください。公証・署名をしていないため、初回は OS の確認が出ます（README 参照）。'
+          releaseDraft: false
+          releaseCommitish: ${{ github.sha }}
+          args: ${{ matrix.args }}
